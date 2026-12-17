@@ -1,30 +1,30 @@
 import { useEffect, useState } from 'react'
-import { supabase, configured } from './supabase'
+import { onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from 'firebase/auth'
+import { collection, query, orderBy, onSnapshot, addDoc, updateDoc, deleteDoc, doc, serverTimestamp } from 'firebase/firestore'
+import { auth, db, configured } from './firebase'
 
 export default function App() {
-  const [session, setSession] = useState(null)
+  const [user, setUser] = useState(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     if (!configured) return setLoading(false)
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session)
+    return onAuthStateChanged(auth, (u) => {
+      setUser(u)
       setLoading(false)
     })
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setSession(s))
-    return () => sub.subscription.unsubscribe()
   }, [])
 
   if (!configured) {
     return (
       <main className="screen center">
         <h1>Setup needed</h1>
-        <p className="muted">Set VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY.</p>
+        <p className="muted">Set the VITE_FIREBASE_* variables (see .env.example).</p>
       </main>
     )
   }
   if (loading) return <main className="screen center"><p className="muted">Loading…</p></main>
-  return session ? <Items session={session} /> : <Auth />
+  return user ? <Items user={user} /> : <Auth />
 }
 
 function Auth() {
@@ -38,11 +38,13 @@ function Auth() {
     e.preventDefault()
     setBusy(true)
     setMsg('')
-    const fn = mode === 'signin' ? supabase.auth.signInWithPassword : supabase.auth.signUp
-    const { data, error } = await fn.call(supabase.auth, { email, password })
+    const fn = mode === 'signin' ? signInWithEmailAndPassword : createUserWithEmailAndPassword
+    try {
+      await fn(auth, email, password)
+    } catch (err) {
+      setMsg(err.code ? err.code.replace('auth/', '').replaceAll('-', ' ') : err.message)
+    }
     setBusy(false)
-    if (error) return setMsg(error.message)
-    if (mode === 'signup' && !data.session) setMsg('Check your email to confirm your account.')
   }
 
   return (
@@ -78,48 +80,47 @@ function Auth() {
   )
 }
 
-function Items({ session }) {
+function Items({ user }) {
   const [items, setItems] = useState([])
   const [title, setTitle] = useState('')
   const [error, setError] = useState('')
+  const col = collection(db, 'users', user.uid, 'items')
 
-  async function load() {
-    const { data, error } = await supabase.from('items').select('*').order('created_at', { ascending: false })
-    if (error) setError(error.message)
-    else setItems(data)
-  }
+  // Live sync: updates on every change, from this device or another.
+  useEffect(() => {
+    const q = query(col, orderBy('createdAt', 'desc'))
+    return onSnapshot(
+      q,
+      (snap) => setItems(snap.docs.map((d) => ({ id: d.id, ...d.data() }))),
+      (err) => setError(err.message)
+    )
+  }, [user.uid])
 
-  useEffect(() => { load() }, [])
+  function fail(err) { setError(err.message) }
 
-  async function add(e) {
+  function add(e) {
     e.preventDefault()
     const t = title.trim()
     if (!t) return
     setTitle('')
-    const { error } = await supabase.from('items').insert({ title: t })
-    if (error) setError(error.message)
-    load()
+    addDoc(col, { title: t, done: false, createdAt: serverTimestamp() }).catch(fail)
   }
 
-  async function toggle(item) {
-    setItems((xs) => xs.map((x) => (x.id === item.id ? { ...x, done: !x.done } : x)))
-    const { error } = await supabase.from('items').update({ done: !item.done }).eq('id', item.id)
-    if (error) { setError(error.message); load() }
+  function toggle(item) {
+    updateDoc(doc(col, item.id), { done: !item.done }).catch(fail)
   }
 
-  async function remove(item) {
-    setItems((xs) => xs.filter((x) => x.id !== item.id))
-    const { error } = await supabase.from('items').delete().eq('id', item.id)
-    if (error) { setError(error.message); load() }
+  function remove(item) {
+    deleteDoc(doc(col, item.id)).catch(fail)
   }
 
   return (
     <main className="screen">
       <header className="bar">
         <h1>My items</h1>
-        <button className="btn ghost" onClick={() => supabase.auth.signOut()}>Sign out</button>
+        <button className="btn ghost" onClick={() => signOut(auth)}>Sign out</button>
       </header>
-      <p className="muted small">{session.user.email}</p>
+      <p className="muted small">{user.email}</p>
       <form onSubmit={add} className="row">
         <input aria-label="New item" placeholder="Add an item" value={title} onChange={(e) => setTitle(e.target.value)} />
         <button className="btn primary">Add</button>

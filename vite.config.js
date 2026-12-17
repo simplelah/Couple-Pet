@@ -15,7 +15,7 @@ export default defineConfig({
       manifest: {
         name: 'Couple Pet',
         short_name: 'Couple Pet',
-        description: 'Installable app with Supabase',
+        description: 'Couple Pet app',
         theme_color: '#0D9488',
         background_color: '#F0FDFA',
         display: 'standalone',
